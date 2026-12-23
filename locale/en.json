@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Time Sense",
+    "description": "Gives the model a fresh local time reminder on every request (current time, time zone, UTC offset, weekday, elapsed times) and registers deterministic time tools: time_now, time_convert, time_diff, date_add and time_parse. Removes the built-in time-context reminder from the same step so time is not reported twice. Configure the time zone and refresh strategy in cordis.patch.yml under id dsh-time-sense (timeZone, refreshIntervalMs: 0 refreshes every step, use24Hour, chineseWeekday, showElapsed)."
+  }
+}

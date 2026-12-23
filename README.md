@@ -1,0 +1,61 @@
+# dsh-time-sense
+
+DeepSeek Harness（DSH）的本地时间插件（Host 插件 + `time` skill）。每次模型请求前注入两行以内的时间上下文，并提供确定性的时间计算工具；同时在同一步中去掉 DSH 内置 `time-context` 的时间提醒，避免重复输出。
+
+仓库：https://github.com/xh422/dsh-time-sense
+
+## 功能
+
+- **每轮时间上下文**（追加在当步消息尾部，不改动系统提示词前缀）：当前本地时间、IANA 时区、UTC 偏移、星期；对话已持续时间、距最近用户消息时长、距上一步活动时长。
+- **确定性工具**：
+  - `time_now(timeZone?)`
+  - `time_convert(time, fromTimeZone, toTimeZone)`
+  - `time_diff(start, end, timeZone?)`
+  - `date_add(base, amount, unit, timeZone?)`
+  - `time_parse(text, timeZone?)`（支持今天/明天/后天/昨天/前天、本周/下周/下下周+星期X、N天/小时/分钟/秒后或前、上午/下午/晚上 N点(半|N分)、HH:mm、ISO 8601）
+- **状态持久化**：通过 `sessionProjections`（key `dshTimeSense`）从会话日志重建，重启/恢复会话后对话开始时间与最近用户消息时间仍正确。
+- **去重**：默认过滤内置 `time-context` 消息（`dedupeBuiltin: true`）。若你停用了内置去重，可与内置时间提醒并存但会重复显示时间。
+- **配套 skill**：插件加载时通过 `skills` 服务注册 `time` skill（无需手工复制到 `~/.dsh/skills`）。
+
+## 配置
+
+在 `C:\Users\admin\.dsh\profiles\desktop\cordis.patch.yml` 中按 `id: dsh-time-sense` 覆盖：
+
+```yaml
+- id: dsh-time-sense
+  name: '@local/dsh-time-sense'
+  config:
+    timeZone: Asia/Shanghai       # 任意 IANA 时区名
+    refreshIntervalMs: 0          # 0=每个模型步都采样；>0=同一会话两次采样最小间隔毫秒数
+    use24Hour: true              # 24 小时制
+    chineseWeekday: true         # 中文星期（false 为英文星期）
+    showElapsed: true            # 是否显示时长行
+    dedupeBuiltin: true          # 去掉同一步内置 time-context 提醒
+    refreshOnNewUserMessage: true
+    refreshOnMinuteBoundary: false # true 时分钟边界也重新采样
+```
+
+配置保存在 profile 的用户补丁层，插件/DSH 更新不会覆盖。
+
+## 安装（本地开发包）
+
+在 DSH 中通过 `plugin_manager` 以绝对路径安装本目录（bundle 包），或使用 DSH CLI：
+
+```bash
+dsh plugin --profile desktop add /absolute/path/to/time-sense
+```
+
+安装后由插件管理器加载生效（若未生效，重启 DSH 窗口）。已安装后也可在 DSH 的插件管理界面查看 `@local/dsh-time-sense`。
+
+## 测试
+
+```bash
+node --test test/
+```
+
+## 已知限制
+
+- 工具输出为 JSON 文本；`time_parse` 覆盖常见中文时间表达，未覆盖所有自然语言或农历/节假日。
+- `business_days_between` 与节假日/调休、提醒/定时是设计文档中的二期功能，未包含在本版本。
+- 时长按宿主墙钟（事件时间）计算，系统时钟调整会影响结果；不支持跨时区农历。
+- 模型必须被提示（`time` skill）才会主动调用工具；时间上下文每步自动注入。

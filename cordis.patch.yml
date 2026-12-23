@@ -1,0 +1,14 @@
+# @local/dsh-time-sense: per-request local time context + deterministic time tools.
+# Override any field in the profile's cordis.patch.yml by targeting id `dsh-time-sense`.
+- insert:
+    - id: dsh-time-sense
+      name: '@local/dsh-time-sense'
+      config:
+        timeZone: Asia/Shanghai
+        refreshIntervalMs: 0
+        use24Hour: true
+        chineseWeekday: true
+        showElapsed: true
+        dedupeBuiltin: true
+        refreshOnNewUserMessage: true
+        refreshOnMinuteBoundary: false

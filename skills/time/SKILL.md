@@ -1,0 +1,27 @@
+---
+name: time
+description: 涉及当前时间、日期计算、工作日/时长、时区换算或“下周三下午三点”这类时间解析时使用；必须调用 dsh-time-sense 提供的时间工具，不要靠心算或猜测。
+---
+
+# Time skill
+
+当前会话由 `@local/dsh-time-sense` 插件在每步提供时间上下文（默认时区 `Asia/Shanghai`，可在插件配置中修改）。
+
+## 何时使用工具
+
+- 需要“现在几点/今天星期几/现在日期” → `time_now(timeZone?)`
+- 时区换算 → `time_convert(time, fromTimeZone, toTimeZone)`
+- 两个时间相隔多久 / 哪个更早 → `time_diff(start, end, timeZone?)`
+- 几天后、几周后、几个月后 → `date_add(base, amount, unit, timeZone?)`
+- 用户说“下周三下午三点”“明天上午9点半”“3天后”等自然语言 → `time_parse(text, timeZone?)`
+
+**不要**在脑内做日期加减、时区偏移、星期推算或跨年/跨月计算；一律调用上述工具。
+
+## 规则
+
+1. 用户给的时间没有带时区时，按插件配置的默认时区理解（未配置时 `Asia/Shanghai`）。
+2. 如果用户消息自带了时区、UTC 偏移或明确说明在别的时区，以用户说明为准。
+3. 不要把易变的时间戳写死进长期记忆或长期文档；需要时重新调用 `time_now`。
+4. 时间工具返回 `local`、`iso`、`utcOffset`、`weekday`、`epochMs` 等字段；回答时用 `local` 展示，必要时附上时区和偏移。
+5. 工具结果与系统提供的时间上下文冲突时，以刚调用工具的结果或最新的时间上下文为准。
+6. 这不是提醒/定时系统：不要承诺自动定时唤醒用户（当前版本不支持）。
