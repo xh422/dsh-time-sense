@@ -8,20 +8,24 @@
  */
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
+import { performance } from 'node:perf_hooks'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   addToEpoch,
   applyTimeEvent,
   createTimeState,
+  describeTimeSource,
   formatDuration,
   formatMoment,
   parseDateTimeInput,
   parseNaturalLanguage,
   renderTimeContext,
+  renderTimeUnavailable,
   toMs,
   validateTimeZone,
 } from './lib/time.js'
+import { createTimeSource } from './lib/official-time.js'
 
 export const name = 'dsh-time-sense'
 export const inject = ['sessionProjections', 'tools']
@@ -43,9 +47,50 @@ function normalizeConfig(raw = {}) {
   if (!Number.isSafeInteger(refreshIntervalMs) || refreshIntervalMs < 0) {
     throw new TypeError(`dsh-time-sense: refreshIntervalMs must be a non-negative safe integer, got ${String(raw.refreshIntervalMs)}`)
   }
+  const timeSource = raw.timeSource ?? 'official'
+  if (timeSource !== 'official' && timeSource !== 'device') {
+    throw new TypeError(`dsh-time-sense: timeSource must be "official" or "device", got ${JSON.stringify(raw.timeSource)}`)
+  }
+  const rawUrls = raw.officialTimeUrls ?? raw.officialTimeUrl ?? ['https://www.ntsc.ac.cn/']
+  const urlList = typeof rawUrls === 'string' ? [rawUrls] : rawUrls
+  if (!Array.isArray(urlList) || urlList.length === 0) {
+    throw new TypeError('dsh-time-sense: officialTimeUrls must be a non-empty array of https URLs')
+  }
+  const officialTimeUrls = urlList.map((value) => {
+    if (typeof value !== 'string' || value.trim() === '') {
+      throw new TypeError('dsh-time-sense: each officialTimeUrls entry must be a non-empty string')
+    }
+    let parsed
+    try {
+      parsed = new URL(value.trim())
+    } catch {
+      throw new TypeError(`dsh-time-sense: invalid official time URL ${JSON.stringify(value)}`)
+    }
+    if (parsed.protocol !== 'https:') {
+      throw new TypeError(`dsh-time-sense: official time URL must use https://, got ${JSON.stringify(value)}`)
+    }
+    return parsed.href
+  })
+  const officialTimeoutMs = raw.officialTimeoutMs ?? 3000
+  if (!Number.isSafeInteger(officialTimeoutMs) || officialTimeoutMs < 100 || officialTimeoutMs > 60000) {
+    throw new TypeError('dsh-time-sense: officialTimeoutMs must be an integer between 100 and 60000')
+  }
+  const cacheTtlMs = raw.cacheTtlMs ?? 600000
+  if (!Number.isSafeInteger(cacheTtlMs) || cacheTtlMs < 0) {
+    throw new TypeError('dsh-time-sense: cacheTtlMs must be a non-negative safe integer')
+  }
+  const fallbackMode = raw.fallbackMode ?? (raw.strict === false ? 'downgrade' : 'strict')
+  if (fallbackMode !== 'strict' && fallbackMode !== 'downgrade') {
+    throw new TypeError(`dsh-time-sense: fallbackMode must be "strict" or "downgrade", got ${JSON.stringify(raw.fallbackMode)}`)
+  }
   return {
     timeZone,
     refreshIntervalMs,
+    timeSource,
+    officialTimeUrls,
+    officialTimeoutMs,
+    cacheTtlMs,
+    fallbackMode,
     use24Hour: raw.use24Hour !== false,
     chineseWeekday: raw.chineseWeekday !== false,
     showElapsed: raw.showElapsed !== false,
@@ -71,12 +116,23 @@ function output(schema = { type: 'object' }) {
   }
 }
 
-function makeTools(config) {
+function sourceFields(reading) {
+  return {
+    timeSource: reading.source,
+    calibrated: reading.calibrated,
+    ...(reading.stale ? { stale: true } : {}),
+    ...(reading.sourceUrl ? { sourceUrl: reading.sourceUrl } : {}),
+    ...(Number.isFinite(reading.syncedAt) ? { syncedAt: new Date(reading.syncedAt).toISOString() } : {}),
+    ...(reading.warning ? { warning: reading.warning } : {}),
+  }
+}
+
+function makeTools(config, clock) {
   const timeZoneError = (zone, label) => validateTimeZone(zone, label)
 
   const timeNow = {
     name: 'time_now',
-    description: 'Return the current local date, time, weekday and UTC offset for an IANA time zone. Uses the configured time zone when timeZone is omitted.',
+    description: 'Return the current local date, time, weekday and UTC offset for an IANA time zone. Uses the configured time zone when timeZone is omitted. The current instant comes from the configured time source (official HTTPS time by default); strict mode errors instead of falling back to the device clock.',
     host: 'independent',
     parameters: {
       type: 'object',
@@ -88,7 +144,11 @@ function makeTools(config) {
     output: output(),
     async execute(args = {}) {
       const zone = args.timeZone === undefined ? config.timeZone : timeZoneError(args.timeZone, 'timeZone')
-      return formatMoment(Date.now(), zone, { use24Hour: config.use24Hour, chineseWeekday: config.chineseWeekday })
+      const reading = await clock.getNow()
+      return {
+        ...formatMoment(reading.epochMs, zone, { use24Hour: config.use24Hour, chineseWeekday: config.chineseWeekday }),
+        ...sourceFields(reading),
+      }
     },
   }
 
@@ -180,7 +240,7 @@ function makeTools(config) {
 
   const timeParse = {
     name: 'time_parse',
-    description: 'Resolve a Chinese natural-language time expression (for example 明天上午9点半, 下周三下午三点, 3天后) to a concrete local time in an IANA time zone. Uses deterministic rules, not an LLM.',
+    description: 'Resolve a Chinese natural-language time expression (for example 明天上午9点半, 下周三下午三点, 3天后) to a concrete local time in an IANA time zone. Relative expressions use the configured current-time source. Uses deterministic rules, not an LLM.',
     host: 'independent',
     parameters: {
       type: 'object',
@@ -194,7 +254,8 @@ function makeTools(config) {
     output: output(),
     async execute(args) {
       const zone = args.timeZone === undefined ? config.timeZone : timeZoneError(args.timeZone, 'timeZone')
-      const parsed = parseNaturalLanguage(args.text, { now: Date.now(), timeZone: zone })
+      const reading = await clock.getNow()
+      const parsed = parseNaturalLanguage(args.text, { now: reading.epochMs, timeZone: zone })
       const moment = formatMoment(parsed.epochMs, zone, {
         use24Hour: config.use24Hour,
         chineseWeekday: config.chineseWeekday,
@@ -205,6 +266,7 @@ function makeTools(config) {
         assumedTimeZone: parsed.assumedTimeZone,
         hasDate: parsed.hasDate,
         hasTime: parsed.hasTime,
+        ...sourceFields(reading),
       }
     },
   }
@@ -212,8 +274,11 @@ function makeTools(config) {
   return [timeNow, timeConvert, timeDiff, dateAdd, timeParse]
 }
 
-export async function apply(ctx, rawConfig = {}) {
+export async function apply(ctx, rawConfig = {}, deps = {}) {
   const config = normalizeConfig(rawConfig)
+  const clock = createTimeSource(config, { ...deps, logger: ctx.logger })
+  const monoNow = deps.monoNow ?? (() => performance.now())
+  const deviceNow = deps.now ?? (() => Date.now())
   const samples = new WeakMap()
 
   const projection = await ctx.sessionProjections.register({
@@ -224,7 +289,7 @@ export async function apply(ctx, rawConfig = {}) {
     apply: (state, event) => applyTimeEvent(state, event),
   })
 
-  for (const tool of makeTools(config)) {
+  for (const tool of makeTools(config, clock)) {
     ctx.effect(() => ctx.tools.register(tool), `dsh-time-sense: tool ${tool.name}`)
   }
 
@@ -247,7 +312,7 @@ export async function apply(ctx, rawConfig = {}) {
       ? incoming.filter((message) => message?.source?.kind !== BUILTIN_TIME_KIND)
       : [...incoming]
     const hasFreshUser = messages.some((message) => message?.role === 'user' && message?.source?.kind === 'user')
-    const now = Date.now()
+    const mono = monoNow()
     const state = projection.stateOf(payload.agent.session)
     const cached = samples.get(payload.agent)
     let shouldSample = false
@@ -257,24 +322,48 @@ export async function apply(ctx, rawConfig = {}) {
       shouldSample = true
     } else if (hasFreshUser && config.refreshOnNewUserMessage) {
       shouldSample = true
-    } else if (config.refreshOnMinuteBoundary && Math.floor(now / 60000) !== Math.floor(cached.at / 60000)) {
-      shouldSample = true
-    } else if (now - cached.at >= config.refreshIntervalMs) {
+    } else if (mono - cached.at >= config.refreshIntervalMs) {
       shouldSample = true
     }
+    let reading = null
+    let sourceError = null
+    if (shouldSample || config.refreshOnMinuteBoundary) {
+      try {
+        reading = await clock.getNow()
+      } catch (err) {
+        sourceError = err
+      }
+    }
+    if (config.refreshOnMinuteBoundary && reading !== null && cached !== undefined && !shouldSample) {
+      if (Math.floor(reading.epochMs / 60000) !== Math.floor(cached.minute ?? 0)) shouldSample = true
+    }
     if (shouldSample) {
-      const text = renderTimeContext(now, state, {
-        timeZone: config.timeZone,
-        use24Hour: config.use24Hour,
-        chineseWeekday: config.chineseWeekday,
-        showElapsed: config.showElapsed,
-        hasFreshUser,
-      })
-      samples.set(payload.agent, { at: now, text })
+      let text
+      if (sourceError !== null || reading === null) {
+        text = renderTimeUnavailable(sourceError?.message ?? 'time source returned no reading')
+        samples.set(payload.agent, { at: mono, text })
+      } else {
+        const sourceLabel = describeTimeSource(reading, {
+          timeZone: config.timeZone,
+          use24Hour: config.use24Hour,
+        })
+        text = renderTimeContext(reading.epochMs, state, {
+          timeZone: config.timeZone,
+          use24Hour: config.use24Hour,
+          chineseWeekday: config.chineseWeekday,
+          showElapsed: config.showElapsed,
+          hasFreshUser,
+          sourceLabel,
+          elapsedNow: deviceNow(),
+        })
+        samples.set(payload.agent, { at: mono, text, minute: Math.floor(reading.epochMs / 60000) })
+      }
       messages.push(createTimeMessage(text))
     }
     return { ...decision, messages }
   }, { prepend: true })
 
-  ctx.logger?.info?.(`dsh-time-sense: active (timeZone ${config.timeZone}, refreshIntervalMs ${config.refreshIntervalMs})`)
+  ctx.logger?.info?.(
+    `dsh-time-sense: active (timeZone ${config.timeZone}, refreshIntervalMs ${config.refreshIntervalMs}, timeSource ${config.timeSource}${config.timeSource === 'official' ? `, officialTimeUrls ${config.officialTimeUrls.join(',')}, fallbackMode ${config.fallbackMode}, cacheTtlMs ${config.cacheTtlMs}` : ''})`,
+  )
 }

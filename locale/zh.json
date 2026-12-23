@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "时间助手（Time Sense）",
-    "description": "每次请求都给模型注入最新本地时间提醒（当前时间、IANA 时区、UTC 偏移、星期、已过时长），并提供确定性时间工具：time_now、time_convert、time_diff、date_add、time_parse；同一轮中去掉内置 time-context 提醒，避免重复。可在 cordis.patch.yml 的 dsh-time-sense 行配置 timeZone、refreshIntervalMs（0 为每步采样）、use24Hour、chineseWeekday、showElapsed。"
+    "description": "每次请求都给模型注入最新本地时间提醒（当前时间、IANA 时区、UTC 偏移、星期、已过时长），并提供确定性时间工具：time_now、time_convert、time_diff、date_add、time_parse；同一轮中去掉内置 time-context 提醒，避免重复。时间默认来自 HTTPS 官方授时（默认国家授时中心 https://www.ntsc.ac.cn/，缓存 10 分钟，严格模式下拿不到可信时间会报错；可切换为降级本机时间并标注未校准）。可在 cordis.patch.yml 的 dsh-time-sense 行配置 timeZone、refreshIntervalMs（0 为每步采样）、use24Hour、chineseWeekday、showElapsed、timeSource、officialTimeUrls、officialTimeoutMs、cacheTtlMs、fallbackMode。"
   }
 }

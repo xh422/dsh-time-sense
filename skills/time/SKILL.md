@@ -7,6 +7,12 @@ description: 涉及当前时间、日期计算、工作日/时长、时区换算
 
 当前会话由 `@local/dsh-time-sense` 插件在每步提供时间上下文（默认时区 `Asia/Shanghai`，可在插件配置中修改）。
 
+## 时间来源
+
+- 默认时间来自 HTTPS 官方授时（默认国家授时中心，缓存 10 分钟）；`time_now` 与 `time_parse` 的相对时间基于该来源，工具结果包含 `timeSource`、`calibrated`、`syncedAt`、`sourceUrl`、`warning`。
+- 若 `calibrated: false`、上下文标注「本机时钟（未校准）」，或出现「官方授时不可用」提示：回答时应说明当前时间不是可信官方时间；严格模式下不要假装知道当前时间或用本机时间补齐。
+- `time_convert`、`time_diff`、`date_add` 是纯计算，不依赖授时来源。
+
 ## 何时使用工具
 
 - 需要“现在几点/今天星期几/现在日期” → `time_now(timeZone?)`

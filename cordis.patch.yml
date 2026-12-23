@@ -6,6 +6,12 @@
       config:
         timeZone: Asia/Shanghai
         refreshIntervalMs: 0
+        timeSource: official
+        officialTimeUrls:
+          - https://www.ntsc.ac.cn/
+        officialTimeoutMs: 3000
+        cacheTtlMs: 600000
+        fallbackMode: strict
         use24Hour: true
         chineseWeekday: true
         showElapsed: true

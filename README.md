@@ -1,18 +1,20 @@
 # dsh-time-sense
 
-DeepSeek Harness（DSH）的本地时间插件（Host 插件 + `time` skill）。每次模型请求前注入两行以内的时间上下文，并提供确定性的时间计算工具；同时在同一步中去掉 DSH 内置 `time-context` 的时间提醒，避免重复输出。
+DeepSeek Harness（DSH）的本地时间插件（Host 插件 + `time` skill）。每次模型请求前注入两行以内的时间上下文（默认从 HTTPS 官方授时网站获取时间，不依赖本机时钟），并提供确定性的时间计算工具；同时在同一步中去掉 DSH 内置 `time-context` 的时间提醒，避免重复输出。
 
 仓库：https://github.com/xh422/dsh-time-sense
 
 ## 功能
 
-- **每轮时间上下文**（追加在当步消息尾部，不改动系统提示词前缀）：当前本地时间、IANA 时区、UTC 偏移、星期；对话已持续时间、距最近用户消息时长、距上一步活动时长。
+- **每轮时间上下文**（追加在当步消息尾部，不改动系统提示词前缀）：当前本地时间、IANA 时区、UTC 偏移、星期；对话已持续时间、距最近用户消息时长、距上一步活动时长。当前时间来自官方授时（或配置的来源）；「已过多久」按时钟差计算，即使设备绝对时间不准也不会被放大。
+- **官方授时（1.1.0 新增）**：默认 `timeSource: official`，从 HTTPS 官方授时网站（默认国家授时中心 `https://www.ntsc.ac.cn/`，可配置多个 URL）读取时间，不依赖本机时钟。优先解析响应体 JSON/纯文本中的时间，其次使用 HTTP `Date` 响应头。结果缓存 `cacheTtlMs`（默认 10 分钟），缓存有效期内用单调时钟推进；失败后退避重试，并发刷新合并为一次。`fallbackMode: strict`（默认）在拿不到官方时间时明确报错、拒绝回退本机时间；`downgrade` 降级为本机时间并标注「本机时钟（未校准）」；`timeSource: device` 直接使用本机时间并标注未校准。
 - **确定性工具**：
   - `time_now(timeZone?)`
   - `time_convert(time, fromTimeZone, toTimeZone)`
   - `time_diff(start, end, timeZone?)`
   - `date_add(base, amount, unit, timeZone?)`
   - `time_parse(text, timeZone?)`（支持今天/明天/后天/昨天/前天、本周/下周/下下周+星期X、N天/小时/分钟/秒后或前、上午/下午/晚上 N点(半|N分)、HH:mm、ISO 8601）
+  - 以上工具中，`time_now` 与 `time_parse` 的相对时间来自官方授时（或配置的来源），结果含 `timeSource`、`calibrated`、`syncedAt`、`sourceUrl`、`warning` 等字段。
 - **状态持久化**：通过 `sessionProjections`（key `dshTimeSense`）从会话日志重建，重启/恢复会话后对话开始时间与最近用户消息时间仍正确。
 - **去重**：默认过滤内置 `time-context` 消息（`dedupeBuiltin: true`）。若你停用了内置去重，可与内置时间提醒并存但会重复显示时间。
 - **配套 skill**：插件加载时通过 `skills` 服务注册 `time` skill（无需手工复制到 `~/.dsh/skills`）。
@@ -33,6 +35,12 @@ DeepSeek Harness（DSH）的本地时间插件（Host 插件 + `time` skill）�
     dedupeBuiltin: true          # 去掉同一步内置 time-context 提醒
     refreshOnNewUserMessage: true
     refreshOnMinuteBoundary: false # true 时分钟边界也重新采样
+    timeSource: official        # official=官方授时；device=只用本机时间（会标注未校准）
+    officialTimeUrls:
+      - https://www.ntsc.ac.cn/  # 可配置多个 HTTPS 授时地址，按顺序尝试
+    officialTimeoutMs: 3000     # 单个地址超时（毫秒）
+    cacheTtlMs: 600000          # 官方授时缓存有效期，默认 10 分钟
+    fallbackMode: strict        # strict=拿不到官方时间就报错；downgrade=降级本机时间并标注未校准
 ```
 
 配置保存在 profile 的用户补丁层，插件/DSH 更新不会覆盖。
@@ -50,12 +58,13 @@ dsh plugin --profile desktop add /absolute/path/to/time-sense
 ## 测试
 
 ```bash
-node --test test/
+node --test test/*.test.mjs
 ```
 
 ## 已知限制
 
 - 工具输出为 JSON 文本；`time_parse` 覆盖常见中文时间表达，未覆盖所有自然语言或农历/节假日。
 - `business_days_between` 与节假日/调休、提醒/定时是设计文档中的二期功能，未包含在本版本。
-- 时长按宿主墙钟（事件时间）计算，系统时钟调整会影响结果；不支持跨时区农历。
+- 时长按宿主墙钟（事件时间与当前宿主时钟之差）计算，系统时钟跳变会影响结果；不支持跨时区农历。
+- 官方授时依赖网络可达性与系统 CA 证书；HTTP `Date` 响应头精度为秒级，未补偿网络往返时延。授时网站的响应格式可能变化；`strict` 模式下全部来源不可用会报错（不会静默使用本机时间）。
 - 模型必须被提示（`time` skill）才会主动调用工具；时间上下文每步自动注入。

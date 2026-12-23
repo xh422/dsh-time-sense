@@ -72,6 +72,7 @@ test('formatDuration keeps at most two units', () => {
   assert.equal(formatDuration(90 * 1000), '1m 30s')
   assert.equal(formatDuration(2 * 3600000 + 5 * 60000), '2h 5m')
   assert.equal(formatDuration(-1000), '-1s')
+  assert.equal(formatDuration(-500), '0s')
 })
 
 test('projection rebuilds conversation start and last user message time', () => {
@@ -104,4 +105,13 @@ test('renderTimeContext produces at most two lines with zone/weekday and duratio
   assert.equal(lines.length, 2)
   assert.match(lines[0], /2026-12-23 23:30:00 星期三 \(Asia\/Shanghai, UTC\+08:00\)/)
   assert.match(lines[1], /conversation 10m; last user message 30s ago; previous activity 10s ago/)
+
+  const skewed = renderTimeContext(now + 7200000, state, {
+    timeZone: SH,
+    use24Hour: true,
+    chineseWeekday: true,
+    showElapsed: true,
+    elapsedNow: now,
+  })
+  assert.match(skewed.split('\n')[1], /conversation 10m; last user message 30s ago; previous activity 10s ago/)
 })

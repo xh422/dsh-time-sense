@@ -47,7 +47,7 @@ function createCtx(state) {
 
 test('registers the five time tools and the time skill', async () => {
   const { ctx, tools, skills } = createCtx({})
-  await apply(ctx, { timeZone: 'Asia/Shanghai' })
+  await apply(ctx, { timeZone: 'Asia/Shanghai', timeSource: 'device' })
   assert.deepEqual(
     tools.map((tool) => tool.name).sort(),
     ['date_add', 'time_convert', 'time_diff', 'time_now', 'time_parse'],
@@ -68,7 +68,7 @@ test('pre-step replaces the built-in time-context reminder with one time-sense r
     lastActivityAt: Date.now() - 5 * 1000,
   }
   const { ctx, handlers } = createCtx(state)
-  await apply(ctx, { timeZone: 'Asia/Shanghai', refreshIntervalMs: 0 })
+  await apply(ctx, { timeZone: 'Asia/Shanghai', refreshIntervalMs: 0, timeSource: 'device' })
   const handler = handlers.find((item) => item.event === 'agent/pre-step')
   assert.equal(handler.options.prepend, true)
 
@@ -98,7 +98,126 @@ test('pre-step replaces the built-in time-context reminder with one time-sense r
   assert.match(text, /^<system-reminder>\nCurrent time: /)
   assert.match(text, /Asia\/Shanghai/)
   assert.match(text, new RegExp(formatToday()))
+  assert.match(text, /未校准 \(device clock\)/)
   assert.equal(text.split('\n').length, 4)
+})
+
+function fakeFetch({ body = '', date = null, contentType = 'text/html', ok = true, status = 200 } = {}) {
+  return async () => {
+    const headers = new Headers()
+    if (date !== null) headers.set('date', date)
+    if (contentType !== null) headers.set('content-type', contentType)
+    return {
+      ok,
+      status,
+      headers,
+      text: async () => body,
+      body: { cancel: async () => {} },
+    }
+  }
+}
+
+function fakeDeps(fetchImpl, { deviceNow = Date.UTC(2000, 0, 1), mono = 1000 } = {}) {
+  const clockState = { mono }
+  return {
+    deps: {
+      fetch: fetchImpl,
+      now: () => deviceNow,
+      monoNow: () => clockState.mono,
+      logger: { info() {}, warn() {} },
+    },
+    clockState,
+    deviceNow,
+  }
+}
+
+test('official time drives time_now and injected context instead of the device clock', async () => {
+  const state = {
+    sessionCreatedAt: null,
+    firstUserAt: null,
+    lastUserAt: null,
+    activityBeforeLastUserAt: null,
+    lastActivityAt: null,
+  }
+  const { ctx, handlers, tools } = createCtx(state)
+  const deps = fakeDeps(fakeFetch({ date: 'Wed, 23 Dec 2026 15:30:00 GMT' }))
+  await apply(ctx, {
+    timeZone: 'Asia/Shanghai',
+    refreshIntervalMs: 0,
+    timeSource: 'official',
+    officialTimeUrls: ['https://time.example.test/'],
+    cacheTtlMs: 600000,
+    fallbackMode: 'strict',
+  }, deps.deps)
+  const nowTool = tools.find((tool) => tool.name === 'time_now')
+  const reading = await nowTool.execute({})
+  assert.equal(reading.local, '2026-12-23 23:30:00')
+  assert.equal(reading.calibrated, true)
+  assert.equal(reading.timeSource, 'official')
+  assert.equal(reading.sourceUrl, 'https://time.example.test/')
+  const parseTool = tools.find((tool) => tool.name === 'time_parse')
+  const parsed = await parseTool.execute({ text: '明天' })
+  assert.equal(parsed.local, '2026-12-24 00:00:00')
+  assert.equal(parsed.calibrated, true)
+  assert.equal(parsed.timeSource, 'official')
+  const handler = handlers.find((item) => item.event === 'agent/pre-step')
+  const result = await handler.listener(
+    { agent: { session: {} }, signal: { aborted: false } },
+    async () => ({ kind: 'enter', messages: [] }),
+  )
+  const text = result.messages[0].content[0].text
+  assert.match(text, /2026-12-23 23:30:00/)
+  assert.match(text, /official time, synced 23:30:00/)
+  assert.doesNotMatch(text, /2000-01-01/)
+})
+
+test('strict official failure injects an explicit error and refuses device time', async () => {
+  const { ctx, handlers, tools } = createCtx({})
+  const deps = fakeDeps(fakeFetch({ ok: false, status: 503 }), { deviceNow: Date.UTC(2020, 0, 2, 3, 4, 5) })
+  await apply(ctx, {
+    timeZone: 'Asia/Shanghai',
+    timeSource: 'official',
+    officialTimeUrls: ['https://time.example.test/'],
+    fallbackMode: 'strict',
+  }, deps.deps)
+  const nowTool = tools.find((tool) => tool.name === 'time_now')
+  await assert.rejects(() => nowTool.execute({}), /official time unavailable/i)
+  const handler = handlers.find((item) => item.event === 'agent/pre-step')
+  const result = await handler.listener(
+    { agent: { session: {} }, signal: { aborted: false } },
+    async () => ({ kind: 'enter', messages: [] }),
+  )
+  const text = result.messages[0].content[0].text
+  assert.match(text, /Official time unavailable:/)
+  assert.match(text, /Device clock fallback is disabled \(strict mode\)/)
+  assert.doesNotMatch(text, /2020-01-02/)
+})
+
+test('downgrade mode uses and marks the device clock as uncalibrated when official time fails', async () => {
+  const { ctx, handlers } = createCtx({})
+  const deps = fakeDeps(fakeFetch({ ok: false, status: 503 }), { deviceNow: Date.UTC(2020, 0, 2, 3, 4, 5) })
+  await apply(ctx, {
+    timeZone: 'Asia/Shanghai',
+    timeSource: 'official',
+    officialTimeUrls: ['https://time.example.test/'],
+    fallbackMode: 'downgrade',
+  }, deps.deps)
+  const handler = handlers.find((item) => item.event === 'agent/pre-step')
+  const result = await handler.listener(
+    { agent: { session: {} }, signal: { aborted: false } },
+    async () => ({ kind: 'enter', messages: [] }),
+  )
+  const text = result.messages[0].content[0].text
+  assert.match(text, /2020-01-02 11:04:05/)
+  assert.match(text, /未校准 \(official time unavailable; device clock fallback\)/)
+})
+
+test('configuration rejects non-HTTPS official time URLs', async () => {
+  const { ctx } = createCtx({})
+  await assert.rejects(
+    () => apply(ctx, { timeSource: 'official', officialTimeUrls: ['http://time.example.test/'] }),
+    /must use https/,
+  )
 })
 
 function formatToday() {
