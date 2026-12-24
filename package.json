@@ -1,9 +1,9 @@
 {
   "name": "@local/dsh-time-sense",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "type": "module",
-  "description": "Per-request time context with official HTTPS time sync and deterministic time tools for DeepSeek Harness.",
+  "description": "Once-per-conversation time context confirmed after web searches, official HTTPS time sync and deterministic time tools for DeepSeek Harness.",
   "license": "MIT",
   "homepage": "https://github.com/xh422/dsh-time-sense",
   "repository": {

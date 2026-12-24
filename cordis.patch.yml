@@ -1,11 +1,26 @@
-# @local/dsh-time-sense: per-request local time context + deterministic time tools.
+# @local/dsh-time-sense: once-per-conversation local time context, confirmed
+# after web/browser tool calls, plus deterministic time tools.
 # Override any field in the profile's cordis.patch.yml by targeting id `dsh-time-sense`.
 - insert:
     - id: dsh-time-sense
       name: '@local/dsh-time-sense'
       config:
         timeZone: Asia/Shanghai
-        refreshIntervalMs: 0
+        contextMode: once
+        confirmOnWeb: true
+        webSearchTools:
+          - web_search
+          - web_fetch
+          - browser_open
+          - browser_read
+          - browser_act
+          - browser_find
+          - browser_capture
+          - browser_annotate
+          - browser_network_requests
+          - browser_upload
+          - browser_webmcp_list
+          - browser_webmcp_call
         timeSource: official
         officialTimeUrls:
           - https://www.ntsc.ac.cn/
@@ -16,5 +31,5 @@
         chineseWeekday: true
         showElapsed: true
         dedupeBuiltin: true
-        refreshOnNewUserMessage: true
+        refreshOnNewUserMessage: false
         refreshOnMinuteBoundary: false

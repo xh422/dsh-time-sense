@@ -85,6 +85,7 @@ test('projection rebuilds conversation start and last user message time', () => 
   assert.equal(s.lastActivityAt, 7000)
   s = applyTimeEvent(s, { type: 'user/message', time: 9000, data: { source: { kind: 'dsh-time-sense' } } })
   assert.equal(s.lastActivityAt, 7000)
+  assert.equal(s.timeSenseInjected, true)
   s = applyTimeEvent(s, { type: 'user/message', time: 12000, data: { source: { kind: 'user' } } })
   assert.equal(s.firstUserAt, 5000)
   assert.equal(s.lastUserAt, 12000)

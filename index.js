@@ -1,10 +1,11 @@
 /**
- * @local/dsh-time-sense — per-request local time context, deterministic time
- * tools and a matching `time` skill for DeepSeek Harness.
+ * @local/dsh-time-sense — local time context, deterministic time tools and a
+ * matching `time` skill for DeepSeek Harness.
  *
- * A pre-step listener appends a two-line, model-facing time reminder to every
- * eligible step and strips the built-in `time-context` reminder from the same
- * step when it is present, so the model never sees two time readings.
+ * By default a two-line, model-facing time reminder is injected once per
+ * conversation (at its first eligible step), then once more after a web search
+ * or browser tool call. The built-in `time-context` reminder is still stripped
+ * from every step so the model never sees two time readings.
  */
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -35,6 +36,20 @@ const BUILTIN_TIME_KIND = 'time-context'
 const PLUGIN_DIR = dirname(fileURLToPath(import.meta.url))
 const TIME_SKILL_DIR = join(PLUGIN_DIR, 'skills', 'time')
 const TIME_SKILL_DESCRIPTION = '涉及当前时间、日期计算、工作日/时长、时区换算或“下周三下午三点”这类时间解析时使用；必须调用 dsh-time-sense 提供的时间工具，不要靠心算或猜测。'
+const DEFAULT_WEB_SEARCH_TOOLS = [
+  'web_search',
+  'web_fetch',
+  'browser_open',
+  'browser_read',
+  'browser_act',
+  'browser_find',
+  'browser_capture',
+  'browser_annotate',
+  'browser_network_requests',
+  'browser_upload',
+  'browser_webmcp_list',
+  'browser_webmcp_call',
+]
 
 function readSkillBody() {
   const source = readFileSync(join(TIME_SKILL_DIR, 'SKILL.md'), 'utf8')
@@ -43,10 +58,29 @@ function readSkillBody() {
 
 function normalizeConfig(raw = {}) {
   const timeZone = validateTimeZone(raw.timeZone ?? raw.defaultTimeZone ?? 'Asia/Shanghai', 'timeZone')
-  const refreshIntervalMs = raw.refreshIntervalMs ?? 0
+  const refreshIntervalMs = raw.refreshIntervalMs ?? 60000
   if (!Number.isSafeInteger(refreshIntervalMs) || refreshIntervalMs < 0) {
     throw new TypeError(`dsh-time-sense: refreshIntervalMs must be a non-negative safe integer, got ${String(raw.refreshIntervalMs)}`)
   }
+  // Backward compatibility: callers that only set refreshIntervalMs keep the
+  // old semantics (0 = every step); otherwise the default is once per session.
+  const contextMode = raw.contextMode ?? (
+    raw.refreshIntervalMs !== undefined
+      ? (raw.refreshIntervalMs === 0 ? 'every-step' : 'interval')
+      : 'once'
+  )
+  if (contextMode !== 'once' && contextMode !== 'every-step' && contextMode !== 'interval') {
+    throw new TypeError(`dsh-time-sense: contextMode must be "once", "every-step" or "interval", got ${JSON.stringify(raw.contextMode)}`)
+  }
+  if (contextMode === 'interval' && refreshIntervalMs <= 0) {
+    throw new TypeError('dsh-time-sense: refreshIntervalMs must be > 0 when contextMode is "interval"')
+  }
+  const confirmOnWeb = raw.confirmOnWeb !== false
+  const rawWebTools = raw.webSearchTools ?? DEFAULT_WEB_SEARCH_TOOLS
+  if (!Array.isArray(rawWebTools) || rawWebTools.length === 0 || rawWebTools.some((value) => typeof value !== 'string' || value.trim() === '')) {
+    throw new TypeError('dsh-time-sense: webSearchTools must be a non-empty array of tool names')
+  }
+  const webSearchTools = [...new Set(rawWebTools.map((value) => value.trim()))]
   const timeSource = raw.timeSource ?? 'official'
   if (timeSource !== 'official' && timeSource !== 'device') {
     throw new TypeError(`dsh-time-sense: timeSource must be "official" or "device", got ${JSON.stringify(raw.timeSource)}`)
@@ -85,7 +119,10 @@ function normalizeConfig(raw = {}) {
   }
   return {
     timeZone,
+    contextMode,
     refreshIntervalMs,
+    confirmOnWeb,
+    webSearchTools,
     timeSource,
     officialTimeUrls,
     officialTimeoutMs,
@@ -283,7 +320,7 @@ export async function apply(ctx, rawConfig = {}, deps = {}) {
 
   const projection = await ctx.sessionProjections.register({
     key: 'dshTimeSense',
-    stateVersion: 1,
+    stateVersion: 2,
     stateSchema: { parse: (value) => value },
     init: (header) => createTimeState(header),
     apply: (state, event) => applyTimeEvent(state, event),
@@ -316,9 +353,11 @@ export async function apply(ctx, rawConfig = {}, deps = {}) {
     const state = projection.stateOf(payload.agent.session)
     const cached = samples.get(payload.agent)
     let shouldSample = false
-    if (cached === undefined) {
+    if (config.contextMode === 'once') {
+      shouldSample = cached === undefined && state?.timeSenseInjected !== true
+    } else if (cached === undefined) {
       shouldSample = true
-    } else if (config.refreshIntervalMs === 0) {
+    } else if (config.contextMode === 'every-step' || config.refreshIntervalMs === 0) {
       shouldSample = true
     } else if (hasFreshUser && config.refreshOnNewUserMessage) {
       shouldSample = true
@@ -334,7 +373,7 @@ export async function apply(ctx, rawConfig = {}, deps = {}) {
         sourceError = err
       }
     }
-    if (config.refreshOnMinuteBoundary && reading !== null && cached !== undefined && !shouldSample) {
+    if (config.contextMode !== 'once' && config.refreshOnMinuteBoundary && reading !== null && cached !== undefined && !shouldSample) {
       if (Math.floor(reading.epochMs / 60000) !== Math.floor(cached.minute ?? 0)) shouldSample = true
     }
     if (shouldSample) {
@@ -363,7 +402,43 @@ export async function apply(ctx, rawConfig = {}, deps = {}) {
     return { ...decision, messages }
   }, { prepend: true })
 
+  if (config.confirmOnWeb) {
+    const webTools = new Set(config.webSearchTools)
+    const notifiedSteps = new WeakSet()
+    ctx.on('tools/post-execute', async (exec, _result, next) => {
+      const decision = await next()
+      if (!webTools.has(exec?.name)) return decision
+      if (exec.toolStep !== undefined && notifiedSteps.has(exec.toolStep)) return decision
+      let text
+      try {
+        const reading = await clock.getNow()
+        const state = exec.agent?.session ? projection.stateOf(exec.agent.session) : {}
+        const sourceLabel = describeTimeSource(reading, {
+          timeZone: config.timeZone,
+          use24Hour: config.use24Hour,
+        })
+        text = renderTimeContext(reading.epochMs, state, {
+          timeZone: config.timeZone,
+          use24Hour: config.use24Hour,
+          chineseWeekday: config.chineseWeekday,
+          showElapsed: config.showElapsed,
+          hasFreshUser: false,
+          sourceLabel,
+          elapsedNow: deviceNow(),
+        })
+      } catch (err) {
+        text = renderTimeUnavailable(err?.message ?? 'time source returned no reading')
+      }
+      if (exec.toolStep !== undefined) notifiedSteps.add(exec.toolStep)
+      const message = createTimeMessage(text)
+      if (decision.kind === 'accept' || decision.kind === 'block') {
+        return { ...decision, additionalContexts: [...(decision.additionalContexts ?? []), message] }
+      }
+      return decision
+    })
+  }
+
   ctx.logger?.info?.(
-    `dsh-time-sense: active (timeZone ${config.timeZone}, refreshIntervalMs ${config.refreshIntervalMs}, timeSource ${config.timeSource}${config.timeSource === 'official' ? `, officialTimeUrls ${config.officialTimeUrls.join(',')}, fallbackMode ${config.fallbackMode}, cacheTtlMs ${config.cacheTtlMs}` : ''})`,
+    `dsh-time-sense: active (timeZone ${config.timeZone}, contextMode ${config.contextMode}, confirmOnWeb ${config.confirmOnWeb}, timeSource ${config.timeSource}${config.timeSource === 'official' ? `, officialTimeUrls ${config.officialTimeUrls.join(',')}, fallbackMode ${config.fallbackMode}, cacheTtlMs ${config.cacheTtlMs}` : ''})`,
   )
 }

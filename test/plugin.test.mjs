@@ -220,6 +220,77 @@ test('configuration rejects non-HTTPS official time URLs', async () => {
   )
 })
 
+test('default contextMode injects the reminder once per conversation session', async () => {
+  const state = {
+    sessionCreatedAt: Date.UTC(2026, 11, 24, 0, 0, 0),
+    firstUserAt: Date.UTC(2026, 11, 24, 0, 0, 1),
+    lastUserAt: Date.UTC(2026, 11, 24, 0, 0, 1),
+    activityBeforeLastUserAt: null,
+    lastActivityAt: Date.UTC(2026, 11, 24, 0, 0, 2),
+    timeSenseInjected: false,
+  }
+  const { ctx, handlers } = createCtx(state)
+  const deps = fakeDeps(fakeFetch({ date: 'Thu, 24 Dec 2026 00:00:03 GMT' }))
+  await apply(ctx, { timeZone: 'Asia/Shanghai', timeSource: 'device' }, deps.deps)
+  const handler = handlers.find((item) => item.event === 'agent/pre-step')
+  const agent = { session: {} }
+  const freshUser = { id: 'u1', role: 'user', content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } }
+
+  const first = await handler.listener(
+    { agent, signal: { aborted: false } },
+    async () => ({ kind: 'enter', messages: [freshUser] }),
+  )
+  assert.equal(first.messages.filter((message) => message.source.kind === 'dsh-time-sense').length, 1)
+
+  const second = await handler.listener(
+    { agent, signal: { aborted: false } },
+    async () => ({ kind: 'enter', messages: [freshUser] }),
+  )
+  assert.equal(second.messages.filter((message) => message.source.kind === 'dsh-time-sense').length, 0)
+
+  const restored = createCtx({ ...state, timeSenseInjected: true })
+  await apply(restored.ctx, { timeZone: 'Asia/Shanghai', timeSource: 'device' }, deps.deps)
+  const restoredHandler = restored.handlers.find((item) => item.event === 'agent/pre-step')
+  const resumed = await restoredHandler.listener(
+    { agent: { session: {} }, signal: { aborted: false } },
+    async () => ({ kind: 'enter', messages: [] }),
+  )
+  assert.equal(resumed.messages.filter((message) => message.source.kind === 'dsh-time-sense').length, 0)
+})
+
+test('post-execute appends one time confirmation after a web search tool call', async () => {
+  const state = {
+    sessionCreatedAt: Date.UTC(2026, 11, 24, 0, 0, 0),
+    firstUserAt: Date.UTC(2026, 11, 24, 0, 0, 1),
+    lastUserAt: Date.UTC(2026, 11, 24, 0, 0, 1),
+    activityBeforeLastUserAt: null,
+    lastActivityAt: Date.UTC(2026, 11, 24, 0, 0, 2),
+    timeSenseInjected: false,
+  }
+  const { ctx, handlers } = createCtx(state)
+  const deps = fakeDeps(fakeFetch({ date: 'Thu, 24 Dec 2026 00:00:03 GMT' }))
+  await apply(ctx, { timeZone: 'Asia/Shanghai', timeSource: 'device', contextMode: 'once' }, deps.deps)
+  const post = handlers.find((item) => item.event === 'tools/post-execute')
+  assert.ok(post)
+  const toolStep = {}
+  const exec = { name: 'web_search', agent: { session: {} }, toolStep }
+  const first = await post.listener(exec, { isError: false }, async () => ({ kind: 'accept' }))
+  assert.equal(first.kind, 'accept')
+  assert.equal(first.additionalContexts.length, 1)
+  assert.equal(first.additionalContexts[0].source.kind, 'dsh-time-sense')
+  assert.match(first.additionalContexts[0].content[0].text, /Current time: /)
+
+  const second = await post.listener(exec, { isError: false }, async () => ({ kind: 'accept' }))
+  assert.equal(second.additionalContexts, undefined)
+
+  const other = await post.listener(
+    { name: 'read_image', agent: { session: {} }, toolStep: {} },
+    { isError: false },
+    async () => ({ kind: 'accept' }),
+  )
+  assert.equal(other.additionalContexts, undefined)
+})
+
 function formatToday() {
   const now = new Date()
   const y = now.getFullYear()

@@ -1,12 +1,13 @@
 # dsh-time-sense
 
-DeepSeek Harness（DSH）的本地时间插件（Host 插件 + `time` skill）。每次模型请求前注入两行以内的时间上下文（默认从 HTTPS 官方授时网站获取时间，不依赖本机时钟），并提供确定性的时间计算工具；同时在同一步中去掉 DSH 内置 `time-context` 的时间提醒，避免重复输出。
+DeepSeek Harness（DSH）的本地时间插件（Host 插件 + `time` skill）。默认在对话开始时注入一次两行以内的时间上下文（默认从 HTTPS 官方授时网站获取时间，不依赖本机时钟），并在调用联网搜索/网页工具后追加一次时间确认；同时提供确定性的时间计算工具，在同一步中去掉 DSH 内置 `time-context` 的时间提醒，避免重复输出。
 
 仓库：https://github.com/xh422/dsh-time-sense
 
 ## 功能
 
-- **每轮时间上下文**（追加在当步消息尾部，不改动系统提示词前缀）：当前本地时间、IANA 时区、UTC 偏移、星期；对话已持续时间、距最近用户消息时长、距上一步活动时长。当前时间来自官方授时（或配置的来源）；「已过多久」按时钟差计算，即使设备绝对时间不准也不会被放大。
+- **对话开始时间上下文**（追加在消息尾部，不改动系统提示词前缀，默认每个对话只注入一次）：当前本地时间、IANA 时区、UTC 偏移、星期；对话已持续时间、距最近用户消息时长、距上一步活动时长。当前时间来自官方授时（或配置的来源）；「已过多久」按时钟差计算，即使设备绝对时间不准也不会被放大。
+- **联网搜索时间确认**：调用 `web_search`、`web_fetch` 或 `browser_*` 工具后追加一条时间确认（同一模型步内只追加一次），联网搜索时不会沿用过期时间；可通过 `confirmOnWeb: false` 关闭或用 `webSearchTools` 自定义工具名单。
 - **官方授时（1.1.0 新增）**：默认 `timeSource: official`，从 HTTPS 官方授时网站（默认国家授时中心 `https://www.ntsc.ac.cn/`，可配置多个 URL）读取时间，不依赖本机时钟。优先解析响应体 JSON/纯文本中的时间，其次使用 HTTP `Date` 响应头。结果缓存 `cacheTtlMs`（默认 10 分钟），缓存有效期内用单调时钟推进；失败后退避重试，并发刷新合并为一次。`fallbackMode: strict`（默认）在拿不到官方时间时明确报错、拒绝回退本机时间；`downgrade` 降级为本机时间并标注「本机时钟（未校准）」；`timeSource: device` 直接使用本机时间并标注未校准。
 - **确定性工具**：
   - `time_now(timeZone?)`
@@ -28,12 +29,17 @@ DeepSeek Harness（DSH）的本地时间插件（Host 插件 + `time` skill）�
   name: '@local/dsh-time-sense'
   config:
     timeZone: Asia/Shanghai       # 任意 IANA 时区名
-    refreshIntervalMs: 0          # 0=每个模型步都采样；>0=同一会话两次采样最小间隔毫秒数
+    contextMode: once             # once=每个对话只注入一次；every-step=每个模型步；interval=按 refreshIntervalMs 间隔
+    confirmOnWeb: true            # 调用联网搜索/浏览器工具后追加一次时间确认
+    webSearchTools:               # 会触发时间确认的工具名
+      - web_search
+      - web_fetch
+    refreshIntervalMs: 600000     # 仅 contextMode: interval 时生效
     use24Hour: true              # 24 小时制
     chineseWeekday: true         # 中文星期（false 为英文星期）
     showElapsed: true            # 是否显示时长行
     dedupeBuiltin: true          # 去掉同一步内置 time-context 提醒
-    refreshOnNewUserMessage: true
+    refreshOnNewUserMessage: false # 仅 every-step / interval 模式有效
     refreshOnMinuteBoundary: false # true 时分钟边界也重新采样
     timeSource: official        # official=官方授时；device=只用本机时间（会标注未校准）
     officialTimeUrls:
@@ -67,4 +73,4 @@ node --test test/*.test.mjs
 - `business_days_between` 与节假日/调休、提醒/定时是设计文档中的二期功能，未包含在本版本。
 - 时长按宿主墙钟（事件时间与当前宿主时钟之差）计算，系统时钟跳变会影响结果；不支持跨时区农历。
 - 官方授时依赖网络可达性与系统 CA 证书；HTTP `Date` 响应头精度为秒级，未补偿网络往返时延。授时网站的响应格式可能变化；`strict` 模式下全部来源不可用会报错（不会静默使用本机时间）。
-- 模型必须被提示（`time` skill）才会主动调用工具；时间上下文每步自动注入。
+- 模型必须被提示（`time` skill）才会主动调用工具；时间上下文默认对话开始时注入一次，联网搜索后追加一次确认，可用 `contextMode` 调整。

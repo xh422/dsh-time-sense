@@ -5,7 +5,7 @@ description: 涉及当前时间、日期计算、工作日/时长、时区换算
 
 # Time skill
 
-当前会话由 `@local/dsh-time-sense` 插件在每步提供时间上下文（默认时区 `Asia/Shanghai`，可在插件配置中修改）。
+当前会话由 `@local/dsh-time-sense` 插件在对话开始时提供一次时间上下文，并在调用联网搜索/网页工具后追加一次时间确认（默认时区 `Asia/Shanghai`，可在插件配置中修改）。
 
 ## 时间来源
 
@@ -20,6 +20,7 @@ description: 涉及当前时间、日期计算、工作日/时长、时区换算
 - 两个时间相隔多久 / 哪个更早 → `time_diff(start, end, timeZone?)`
 - 几天后、几周后、几个月后 → `date_add(base, amount, unit, timeZone?)`
 - 用户说“下周三下午三点”“明天上午9点半”“3天后”等自然语言 → `time_parse(text, timeZone?)`
+- 联网搜索/网页抓取需要确认当前日期或时间 → 使用插件追加的时间确认，或调用 `time_now(timeZone?)`
 
 **不要**在脑内做日期加减、时区偏移、星期推算或跨年/跨月计算；一律调用上述工具。
 
